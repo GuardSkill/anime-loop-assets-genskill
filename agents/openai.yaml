@@ -1,0 +1,4 @@
+interface:
+  display_name: "Anime Loop Assets"
+  short_description: "Turn one anime character image into loopable transparent animation assets."
+  default_prompt: "Use $anime-loop-assets-genskill to turn this character image into a clean looping sprite animation."
