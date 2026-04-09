@@ -1,43 +1,43 @@
 ---
 name: anime-loop-assets-genskill
-description: Generate loopable animation assets, transparent frames, sprite sheets, or short preview videos from a single anime/cartoon character image. Use when Codex needs to turn one uploaded character image into a looping action asset pack for games, previews, or transparent exports.
+description: 从单张 anime/cartoon 角色图生成循环动画资产、透明帧、sprite sheet 或短预览视频。用于把用户上传的一张角色图转成可循环的动作资产包，适合游戏素材、透明导出和动作预览。
 ---
 
 # Anime Loop Assets GenSkill
 
-Use this skill to turn one anime or cartoon character image into a loop-ready action asset pack.
+把一张二次元或卡通角色图转换成可循环的动作资产包。
 
-## Trigger Examples
+## 触发示例
 
-- `generate a looping action from this character image`
-- `turn this character into transparent game frames`
-- `make a short loop animation from this character art`
-- `export a sprite sheet and transparent WebP for this character`
+- `生成这张图里角色的循环动作`
+- `把这个角色做成游戏透明帧`
+- `给这张角色图做一个短循环动画`
+- `导出这个角色的 sprite sheet 和透明 WebP`
 - `turn this character image into a looping sprite animation`
 
-## Workflow
+## 工作流
 
-1. Load `./.env` from the skill directory before running any provider call.
-2. Save any user-supplied Gemini, Kling, Doubao, or Tinify keys into this skill folder's `./.env`, not into a repo-root env file.
-3. Ensure the `rembg` model exists locally. Let `scripts/bootstrap_assets.py` or `scripts/pipeline.py` download it into `assets/rembg-cache/` on first use.
-4. Run `scripts/pipeline.py` with the source image, motion description, and output directory.
-5. Return `loop.mp4`, `loop_transparent.webp`, `sprite_sheet.png`, `frames/`, and `metadata.json`.
+1. 在调用任何 provider 之前，先加载 skill 目录下的 `./.env`。
+2. 如果用户提供 Gemini、Kling、Doubao 或 Tinify 的密钥，把它们写入这个 skill 自己的 `./.env`，不要写到仓库根目录的 env 文件。
+3. 确保本地存在 `rembg` 模型。首次运行时让 `scripts/bootstrap_assets.py` 或 `scripts/pipeline.py` 自动下载到 `assets/rembg-cache/`。
+4. 使用源图、动作描述和输出目录运行 `scripts/pipeline.py`。
+5. 返回 `loop.mp4`、`loop_transparent.webp`、`sprite_sheet.png`、`frames/` 和 `metadata.json`。
 
-## Commands
+## 命令
 
-Install dependencies:
+安装依赖：
 
 ```bash
 pip install -r requirements.txt
 ```
 
-Optionally warm the rembg cache:
+可选：预热 rembg 缓存。
 
 ```bash
 python scripts/bootstrap_assets.py
 ```
 
-Run the full pipeline:
+运行完整流程：
 
 ```bash
 python scripts/pipeline.py \
@@ -47,30 +47,30 @@ python scripts/pipeline.py \
   --output-dir ./outputs/wave
 ```
 
-## Defaults
+## 默认行为
 
-- Add `white background` to the first-frame prompt.
-- Add `fixed camera`, `in-place motion`, and `single complete action cycle` to the video prompt.
-- Generate up to four video candidates total across enabled providers.
-- Use Gemini for candidate judging only when `ENABLE_GEMINI_JUDGE=true`.
-- Apply only subtle speed correction before loop extraction.
-- Export `24` final frames by default.
-- Export transparent `webp`, transparent `png` frames, a transparent sprite sheet, and a preview `mp4`.
-- Treat the rembg `.onnx` file as runtime cache, not as a repository asset.
+- 首帧提示词默认加上 `white background`
+- 视频提示词默认加上 `fixed camera`、`in-place motion`、`single complete action cycle`
+- 在启用的 provider 里最多生成四个候选视频
+- 仅在 `ENABLE_GEMINI_JUDGE=true` 时使用 Gemini 做候选评估
+- 在抽取循环前只做轻微速度修正
+- 默认导出 `24` 帧
+- 默认导出透明 `webp`、透明 `png` 帧、透明 `sprite sheet` 和预览 `mp4`
+- `rembg` 的 `.onnx` 文件视为运行时缓存，不视为仓库静态资源
 
-## Files
+## 主要文件
 
-- `scripts/bootstrap_assets.py`: download or warm the rembg model cache
-- `scripts/pipeline.py`: orchestrate the full image-to-loop pipeline
-- `scripts/providers.py`: provider wrappers for Gemini, Kling, and Doubao
-- `scripts/media.py`: frame extraction, background removal, loop detection, and export helpers
-- `references/model-notes.md`: prompt and provider notes
+- `scripts/bootstrap_assets.py`：下载或预热 rembg 模型缓存
+- `scripts/pipeline.py`：编排完整的图到循环资产流程
+- `scripts/providers.py`：Gemini、Kling、Doubao 的调用封装
+- `scripts/media.py`：抽帧、去背、找循环、导出素材
+- `references/model-notes.md`：模型和提示词说明
 
-## Operating Rules
+## 规则
 
-- Prefer the bundled scripts over rewriting provider calls inline.
-- Keep secrets in `./.env`.
-- Do not commit `.env`, cached `.onnx` models, generated outputs, or `__pycache__`.
-- Do not treat `assets/rembg-cache/*.onnx` as a checked-in asset.
-- Keep Doubao video generation on the `Seedance` family unless the API contract changes.
-- If Gemini judging fails, continue with heuristic ranking instead of stopping the workflow.
+- 优先使用仓库内置脚本，不要在外面重写 provider 调用
+- 密钥保存在 `./.env`
+- 不要提交 `.env`、缓存 `.onnx`、临时输出或 `__pycache__`
+- 不要把 `assets/rembg-cache/*.onnx` 当作应随仓库分发的静态资产
+- Doubao 视频生成保持使用 `Seedance` 系列，除非 API 合约发生变化
+- 如果 Gemini 评估失败，回退到启发式排序，不中断整个流程

@@ -1,70 +1,64 @@
 # Anime Loop Assets GenSkill
 
-Turn one anime or cartoon character image into loopable animation assets:
+这是一个把单张二次元 / 卡通角色图转换成循环动画资产的 Codex skill。它会先用 Gemini 生成更适合做动作的首帧，再调用 Kling 和 / 或 Doubao 生成候选动作视频，之后用 `rembg/isnet-anime` 去背、抽取稳定循环区间，并导出适合游戏或预览使用的透明素材。
 
-- transparent PNG frames
-- transparent animated WebP
-- sprite sheet
-- preview MP4
-- metadata about the selected provider and loop window
+## 适用场景
 
-This repository packages the workflow as a Codex skill. It uses Gemini to prepare a stronger first frame, generates candidate motion clips with Kling and/or Doubao, removes the background with `rembg/isnet-anime`, extracts a stable loop, and exports game-friendly assets.
+当你想把一张角色图做成下面这些结果时，使用这个 skill：
 
-## What This Skill Is For
+- 循环待机、走路、跳跃、挥手、跳舞等动作
+- 游戏可用的透明 PNG 帧序列
+- 透明 WebP 动画
+- `sprite_sheet.png`
+- 预览用 `loop.mp4`
 
-Use this skill when you want to:
+## 仓库结构
 
-- convert a single character image into a looping idle, walk, jump, dance, or wave animation
-- generate transparent animation assets for 2D games
-- export a preview video plus sprite-ready deliverables from one reference image
+- `SKILL.md`：给 Codex 使用的技能说明
+- `agents/openai.yaml`：技能的 UI 元数据
+- `scripts/pipeline.py`：完整流程入口
+- `scripts/providers.py`：Gemini、Kling、Doubao 的封装
+- `scripts/media.py`：抽帧、去背、找循环、导出素材
+- `scripts/bootstrap_assets.py`：预热 rembg 模型缓存
+- `references/model-notes.md`：模型和提示词说明
 
-## Repository Layout
-
-- `SKILL.md`: skill instructions for Codex
-- `agents/openai.yaml`: UI metadata for the skill
-- `scripts/pipeline.py`: main entry point for generation
-- `scripts/providers.py`: Gemini, Kling, and Doubao wrappers
-- `scripts/media.py`: loop extraction, background removal, and export helpers
-- `scripts/bootstrap_assets.py`: optional cache warm-up for the rembg model
-- `references/model-notes.md`: provider and prompt notes
-
-## Requirements
+## 环境要求
 
 - Python 3.11+
-- `ffmpeg` available on `PATH`
-- API keys for the providers you want to enable
+- `ffmpeg` 已加入 `PATH`
+- 至少配置一个可用的视频生成 provider
 
-Install dependencies:
+安装依赖：
 
 ```bash
 pip install -r requirements.txt
 ```
 
-## Environment Setup
+## 环境变量
 
-Copy `.env.example` to `.env` inside this repository and fill in the keys you need.
+把 `.env.example` 复制为当前 skill 目录下的 `.env`，然后填入你要启用的 API key。
 
-Important:
+注意：
 
-- keep secrets in this repository's local `.env`
-- do not commit `.env`
-- the rembg model cache is downloaded at runtime and should not be committed
+- 密钥只放在这个 skill 自己的 `.env`
+- 不要把 `.env` 提交到仓库
+- `rembg` 模型会在运行时自动下载到缓存目录，不需要提交
 
-Example:
+示例：
 
 ```bash
 copy .env.example .env
 ```
 
-## Usage
+## 用法
 
-Optionally warm the rembg cache before the first generation:
+可选：先预热 rembg 缓存。
 
 ```bash
 python scripts/bootstrap_assets.py
 ```
 
-Run the full pipeline:
+运行完整流程：
 
 ```bash
 python scripts/pipeline.py ^
@@ -74,23 +68,40 @@ python scripts/pipeline.py ^
   --output-dir .\outputs\wave
 ```
 
-## Outputs
+常见动作描述例如：
 
-The pipeline exports:
+- `gentle in-place walking cycle`
+- `cute in-place jump loop`
+- `cute in-place dance loop`
+- `wave in place, suitable for a looping sprite action`
 
-- `frames/`: transparent PNG frame sequence
-- `sprite_sheet.png`: transparent sprite sheet
-- `loop_transparent.webp`: transparent animated preview
-- `loop.mp4`: non-alpha preview video
-- `metadata.json`: provider, scoring, timing, and loop metadata
+## 输出结果
 
-## Notes
+流程默认会导出：
 
-- The default workflow prefers a white background for the generated first frame.
-- Video prompts are anchored to fixed camera, in-place motion, and a single readable action cycle.
-- If Gemini judging is disabled or fails, the pipeline falls back to heuristic ranking.
-- Doubao video generation in this skill targets the `Seedance` family, not `Seedream`.
+- `frames/`：透明 PNG 帧序列
+- `sprite_sheet.png`：透明 sprite sheet
+- `loop_transparent.webp`：透明动画预览
+- `loop.mp4`：非透明预览视频
+- `metadata.json`：provider、评分、速度修正、循环区间等信息
 
-## License
+## 示例结果
 
-MIT. See [LICENSE](./LICENSE).
+走路循环示例：
+
+![走路循环示例](./images/loop_transparent.webp)
+
+跳跃循环示例：
+
+![跳跃循环示例](./images/result_jump_example.webp)
+
+## 说明
+
+- 首帧提示词默认会强调 `white background`
+- 视频提示词默认会强调固定机位、原地动作、单次完整动作循环
+- Gemini 评估关闭或失败时，会回退到启发式排序
+- Doubao 视频模型按 `Seedance` 系列处理，不应误写为 `Seedream`
+
+## 许可证
+
+MIT，见 [LICENSE](./LICENSE)。
