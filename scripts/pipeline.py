@@ -7,15 +7,19 @@ import os
 import shutil
 from pathlib import Path
 
+import numpy as np
+
 from bootstrap_assets import ensure_rembg_model
 from env_utils import SKILL_ROOT, load_skill_env, require_env, set_rembg_cache
 from media import (
     apply_speed_factor,
-    parse_background_color,
     compute_motion_score,
+    evaluate_cutout_frames,
     find_best_loop_window,
     fit_to_canvas,
     normalize_speed_factor,
+    parse_background_color,
+    prepare_reference_image,
     read_video_frames,
     recommend_speed_factor,
     remove_background,
@@ -32,6 +36,21 @@ def is_env_enabled(name: str, default: str = "false") -> bool:
     return os.getenv(name, default).strip().lower() == "true"
 
 
+def resolve_rembg_models() -> list[str]:
+    raw = os.getenv("RMBG_CANDIDATE_MODELS", "").strip()
+    source = raw or os.getenv("RMBG_MODEL", "isnet-anime")
+    models: list[str] = []
+    for item in source.split(","):
+        normalized = item.strip()
+        if normalized and normalized not in models:
+            models.append(normalized)
+    return models or ["isnet-anime"]
+
+
+def resolve_rembg_fallback_score_threshold() -> float:
+    return max(0.0, min(100.0, float(os.getenv("RMBG_FALLBACK_SCORE_THRESHOLD", "80"))))
+
+
 def build_prompts(motion: str, character_name: str | None) -> dict:
     subject = (
         f"the anime/cartoon character named {character_name} from the uploaded reference image"
@@ -41,13 +60,20 @@ def build_prompts(motion: str, character_name: str | None) -> dict:
     image_prompt = (
         f"Generate a clean animation keyframe of {subject}. "
         f"Full body, centered composition, preserve face, hair, costume, palette and silhouette. "
+        "Keep the whole character clearly inside the frame with a modest but reliable white margin on each side. "
+        "Leave enough headroom, foot room, and side padding so ears, paws, tail, and the expected jump arc stay safely inside the frame. "
+        "Do not crop body parts, and pull the camera back a little when needed so the action still reads cleanly without touching the frame edges. "
         f"The character is preparing to perform this action: {motion}. "
         f"White background, single subject, no extra props, no scenery, no text."
     )
     video_prompt = (
         f"{subject} performs this action: {motion}. "
-        "Fixed camera, in-place motion, full body visible, no scene cut, no zoom, no pan, "
+        "Fixed camera, in-place motion, full body visible in every frame, no scene cut, no zoom, no pan, "
         "no camera shake, clean white background, clear anticipation and follow-through, "
+        "keep a modest but clearly visible white safety margin around the character, "
+        "and keep ears, paws, tail, and the main jump arc fully inside the frame for the whole shot, "
+        "never letting the character touch or cross the frame edges, "
+        "using slightly wider framing when needed so the action stays readable, energetic, and safely on screen, "
         "single complete action cycle that is suitable for a looping sprite animation."
     )
     judge_prompt = (
@@ -61,6 +87,63 @@ def build_prompts(motion: str, character_name: str | None) -> dict:
         "image_prompt": image_prompt,
         "video_prompt": video_prompt,
         "judge_prompt": judge_prompt,
+    }
+
+
+def evaluate_framing_score(frames: list) -> dict:
+    if not frames:
+        return {
+            "framing_score": 0.0,
+            "border_touch_ratio": 1.0,
+            "min_margin_ratio": 0.0,
+        }
+
+    margin_scores = []
+    touch_ratios = []
+    min_margin_ratios = []
+    target_margin_ratio = max(0.01, float(os.getenv("FRAMING_TARGET_MARGIN_RATIO", "0.055")))
+    border_band_ratio = max(0.005, float(os.getenv("FRAMING_BORDER_BAND_RATIO", "0.02")))
+    touch_tolerance = max(0.005, float(os.getenv("FRAMING_TOUCH_TOLERANCE", "0.045")))
+
+    for frame in frames:
+        rgb = np.asarray(frame.convert("RGB"), dtype=np.int16)
+        white_distance = np.linalg.norm(255 - rgb, axis=2)
+        foreground = white_distance > 18.0
+        if not foreground.any():
+            margin_scores.append(0.0)
+            touch_ratios.append(1.0)
+            min_margin_ratios.append(0.0)
+            continue
+
+        ys, xs = np.where(foreground)
+        height, width = foreground.shape
+        left = float(xs.min())
+        right = float(width - 1 - xs.max())
+        top = float(ys.min())
+        bottom = float(height - 1 - ys.max())
+        min_margin = min(left, right, top, bottom)
+        target_margin = max(6.0, min(width, height) * target_margin_ratio)
+        min_margin_ratio = min_margin / target_margin
+        min_margin_ratios.append(float(max(0.0, min_margin_ratio)))
+
+        border_band = max(3, int(round(min(width, height) * border_band_ratio)))
+        border_mask = np.zeros_like(foreground, dtype=bool)
+        border_mask[:border_band, :] = True
+        border_mask[-border_band:, :] = True
+        border_mask[:, :border_band] = True
+        border_mask[:, -border_band:] = True
+        touch_ratio = float(np.logical_and(foreground, border_mask).sum() / max(foreground.sum(), 1))
+        touch_ratios.append(touch_ratio)
+
+        margin_score = 1.0 - min(max(target_margin - min_margin, 0.0) / target_margin, 1.0)
+        touch_score = 1.0 - min(touch_ratio / touch_tolerance, 1.0)
+        margin_scores.append(margin_score * 0.7 + touch_score * 0.3)
+
+    framing_score = 100.0 * float(np.mean(margin_scores))
+    return {
+        "framing_score": framing_score,
+        "border_touch_ratio": float(np.mean(touch_ratios)),
+        "min_margin_ratio": float(np.mean(min_margin_ratios)),
     }
 
 
@@ -174,6 +257,7 @@ def evaluate_candidates(
         motion_score = compute_motion_score(frames)
         heuristic_speed = recommend_speed_factor(frames)
         heuristic_component = 100.0 * max(0.0, min(1.0, motion_score))
+        framing = evaluate_framing_score(frames)
         if use_gemini_judge:
             try:
                 judge = gemini_client.judge_video(candidate.video_path, judge_prompt, timeout_seconds=45)
@@ -195,13 +279,14 @@ def evaluate_candidates(
             }
         recommended_speed = normalize_speed_factor(float(judge.get("recommended_speed", heuristic_speed)))
         overall_score = float(judge.get("overall_score", 50))
-        combined_score = overall_score * 0.8 + heuristic_component * 0.2
+        combined_score = overall_score * 0.55 + heuristic_component * 0.15 + framing["framing_score"] * 0.30
         evaluations.append(
             {
                 "candidate": candidate,
                 "frames": frames,
                 "fps": fps,
                 "motion_score": motion_score,
+                "framing": framing,
                 "heuristic_speed": heuristic_speed,
                 "judge": judge,
                 "recommended_speed": recommended_speed,
@@ -230,7 +315,10 @@ def main() -> None:
     args = parse_args()
     load_skill_env()
     set_rembg_cache()
-    ensure_rembg_model(os.getenv("RMBG_MODEL", "isnet-anime"))
+    rembg_models = resolve_rembg_models()
+    rembg_fallback_threshold = resolve_rembg_fallback_score_threshold()
+    for model_name in rembg_models:
+        ensure_rembg_model(model_name)
 
     source_image = Path(args.image).resolve()
     if not source_image.exists():
@@ -242,6 +330,7 @@ def main() -> None:
     first_frame_dir = work_dir / "first_frame"
     work_dir.mkdir(parents=True, exist_ok=True)
     first_frame_dir.mkdir(parents=True, exist_ok=True)
+    prepared_reference_path = first_frame_dir / "reference_padded.png"
 
     prompts = build_prompts(args.motion, args.character_name or None)
     gemini_client = GeminiClient(
@@ -251,13 +340,15 @@ def main() -> None:
     )
 
     first_frame_path = first_frame_dir / "first_frame.png"
+    print("[stage] prepare_reference")
+    prepare_reference_image(source_image, prepared_reference_path)
     print("[stage] generate_first_frame")
     first_frame_status = "generated"
     try:
-        gemini_client.generate_first_frame(source_image, prompts["image_prompt"], first_frame_path)
+        gemini_client.generate_first_frame(prepared_reference_path, prompts["image_prompt"], first_frame_path)
     except Exception as exc:
         print(f"[warn] Gemini first-frame generation failed, fallback to source image: {exc}")
-        shutil.copy2(source_image, first_frame_path)
+        shutil.copy2(prepared_reference_path, first_frame_path)
         first_frame_status = "source_fallback"
 
     print("[stage] generate_candidates")
@@ -273,10 +364,52 @@ def main() -> None:
     cycle_frames = retimed_frames[start:end]
     sampled_frames = [fit_to_canvas(frame, args.frame_size) for frame in resample_frames(cycle_frames, args.loop_frames)]
     print("[stage] remove_background")
-    final_frames = remove_background(
-        sampled_frames,
-        model_name=os.getenv("RMBG_MODEL", "isnet-anime"),
-    )
+    rembg_selection_mode = "threshold_fallback" if len(rembg_models) > 1 else "single_model"
+    allow_white_key = len(rembg_models) == 1
+    background_candidates_dir = work_dir / "background_candidates"
+    rembg_evaluations: list[dict] = []
+    best_cutout: dict | None = None
+    rembg_models_run: list[str] = []
+    for index, model_name in enumerate(rembg_models):
+        print(f"[stage] remove_background model={model_name}")
+        model_frames = remove_background(
+            sampled_frames,
+            model_name=model_name,
+            allow_white_key=allow_white_key,
+        )
+        quality = evaluate_cutout_frames(model_frames)
+        evaluation = {
+            "model_name": model_name,
+            "score": quality["total_score"],
+            "metrics": quality,
+        }
+        if args.keep_workdir:
+            preview_dir = background_candidates_dir / model_name
+            preview_frames_dir = preview_dir / "frames"
+            preview_loop_path = preview_dir / "loop.mp4"
+            save_frames(model_frames, preview_frames_dir)
+            write_mp4(model_frames, preview_loop_path, fps=args.fps, background=preview_bg)
+            evaluation["preview_loop_video"] = str(preview_loop_path)
+            evaluation["preview_frames_dir"] = str(preview_frames_dir)
+        rembg_evaluations.append(evaluation)
+        rembg_models_run.append(model_name)
+        if best_cutout is None or evaluation["score"] > best_cutout["score"]:
+            best_cutout = {
+                "model_name": model_name,
+                "score": evaluation["score"],
+                "metrics": quality,
+                "frames": model_frames,
+            }
+        if index == 0 and len(rembg_models) > 1 and evaluation["score"] >= rembg_fallback_threshold:
+            print(
+                f"[stage] remove_background fallback_skipped primary_score={evaluation['score']:.2f} "
+                f"threshold={rembg_fallback_threshold:.2f}"
+            )
+            break
+
+    if best_cutout is None:
+        raise RuntimeError("Background removal did not produce any candidates.")
+    final_frames = best_cutout["frames"]
 
     frames_dir = output_dir / "frames"
     loop_video_path = output_dir / "loop.mp4"
@@ -293,6 +426,7 @@ def main() -> None:
     metadata = {
         "skill_root": str(SKILL_ROOT),
         "source_image": str(source_image),
+        "prepared_reference_image": str(prepared_reference_path),
         "first_frame": str(first_frame_path),
         "first_frame_status": first_frame_status,
         "providers_enabled": {
@@ -300,7 +434,15 @@ def main() -> None:
             "doubao": is_env_enabled("ENABLE_DOUBAO", "false"),
         },
         "judge_mode": "gemini" if is_env_enabled("ENABLE_GEMINI_JUDGE", "false") else "heuristic",
-        "rembg_model": os.getenv("RMBG_MODEL", "isnet-anime"),
+        "rembg_model": best_cutout["model_name"],
+        "rembg_candidate_models": rembg_models,
+        "rembg_models_run": rembg_models_run,
+        "rembg_selection_mode": rembg_selection_mode,
+        "rembg_fallback_score_threshold": rembg_fallback_threshold,
+        "rembg_white_key_allowed": allow_white_key,
+        "rembg_evaluations": rembg_evaluations,
+        "rembg_selected_score": best_cutout["score"],
+        "rembg_selected_metrics": best_cutout["metrics"],
         "selected_provider": best["candidate"].provider,
         "selected_model": best["candidate"].model,
         "variation": best["candidate"].variation,
@@ -317,6 +459,7 @@ def main() -> None:
                 "video_bytes": item["candidate"].metadata.get("bytes"),
                 "combined_score": item["combined_score"],
                 "motion_score": item["motion_score"],
+                "framing": item["framing"],
                 "heuristic_speed": item["heuristic_speed"],
                 "judge": item["judge"],
             }
